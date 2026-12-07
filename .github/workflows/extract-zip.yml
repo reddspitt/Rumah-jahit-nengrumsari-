@@ -1,0 +1,77 @@
+name: Extract ZIP files
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.zip"
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Safely extract ZIPs in the repository root
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from shutil import copyfileobj
+          from zipfile import ZipFile
+          import stat
+
+          root = Path.cwd().resolve()
+          archives = sorted(root.glob("*.zip"))
+
+          for archive in archives:
+              print(f"Extracting {archive.name}")
+
+              with ZipFile(archive) as bundle:
+                  for member in bundle.infolist():
+                      name = member.filename
+                      path = PurePosixPath(name)
+
+                      if (
+                          path.is_absolute()
+                          or "\\" in name
+                          or ".." in path.parts
+                          or (path.parts and ":" in path.parts[0])
+                      ):
+                          raise ValueError(f"Unsafe ZIP path: {name!r}")
+
+                      if stat.S_ISLNK(member.external_attr >> 16):
+                          raise ValueError(
+                              f"ZIP symlinks are not allowed: {name!r}"
+                          )
+
+                      destination = (root / Path(*path.parts)).resolve()
+
+                      try:
+                          destination.relative_to(root)
+                      except ValueError:
+                          raise ValueError(
+                              f"ZIP member escapes repository: {name!r}"
+                          )
+
+                      if member.is_dir():
+                          destination.mkdir(parents=True, exist_ok=True)
+                          continue
+
+                      destination.parent.mkdir(parents=True, exist_ok=True)
+
+                      with bundle.open(member) as source, destination.open("wb") as target:
+                          copyfileobj(source, target)
+
+              archive.unlink()
+          PY
+
+      - name: Commit extracted files
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Extract ZIP files"
